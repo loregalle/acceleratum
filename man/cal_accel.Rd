@@ -7,45 +7,58 @@
 cal_accel(
   seg_list,
   g = 1,
+  method = c("ls", "xu", "sphere"),
   diagonal_only = FALSE,
   estimate_bias = TRUE,
+  symmetric_K = TRUE,
   estimate_tilt = FALSE,
+  optim_args = list(),
   max_iter = 500L,
   tol = 1e-08,
-  verbose = TRUE
+  verbose = FALSE
 )
 }
 \arguments{
 \item{seg_list}{A list as returned by \code{process_annotations()}: each
 element a list with \verb{$data}, \verb{$mean}, optionally
-\verb{$glabel} and/or \verb{$gvec}.}
+\verb{$glabel} and/or \verb{$gvec}. For \code{method = "sphere"} only, may also be a
+numeric matrix (or data.frame) with 3 columns.}
 
 \item{g}{Gravitational acceleration magnitude.}
 
+\item{method}{One of \code{"ls"}, \code{"xu"}, or \code{"sphere"}. See details.}
+
 \item{diagonal_only}{Logical. If true, estimates \eqn{K = SM}, else
-\eqn{S} only. See details.
-Ignored if \code{estimate_tilt = TRUE}.}
+\eqn{S} only. See details. Ignored if \code{method = "xu"}.}
 
 \item{estimate_bias}{Logical. Whether to estimate a bias
-vector. Ignored if \code{estimate_tilt = TRUE}.}
+vector. Ignored if \code{method = "xu"}.}
 
-\item{estimate_tilt}{Logical. If \code{TRUE},
-runs the Xu et al. (2021) six-position closed-form calibration.}
+\item{symmetric_K}{Logical. Only used when \code{method = "sphere"} and
+\code{diagonal_only = FALSE}. If \code{TRUE}, constrains K to be
+symmetric. See details.}
+
+\item{estimate_tilt}{Deprecated. Use \code{method} instead.}
+
+\item{optim_args}{Named list of arguments passed to \code{stats::optim()}.
+Only used by \code{method = "sphere"}.}
 
 \item{max_iter}{Maximum number of iterations.}
 
 \item{tol}{Convergence tolerance.}
 
-\item{verbose}{If true, prints information for each iteration.}
+\item{verbose}{If TRUE, prints information for each iteration.}
 }
 \value{
 A named list with:
 \itemize{
 \item{S: the scaling factor diagonal matrix}
 \item{M: the misalignment matrix}
-\item{bias: the bias vector}
+\item{b: the bias vector}
 \item{iters: number of iterations}
-\item{deltaP: final convergence metric}
+\item{converged: boolean}
+\item{status: convergence message}
+\item{beta_deg: tilt of the platform (for \code{method = "xu"})}
 }
 }
 \description{
@@ -79,11 +92,37 @@ fixed. For segments where the orientation is unknown, \code{gvec} is
 treated as a free unit vector and is
 estimated jointly with the calibration parameters via iterations.
 
-When \code{estimate_tilt = TRUE}, instead of using a least-square fit,
+When \code{method = "xu"}, instead of using a least-square fit,
 parameters will be estimated using the closed-form calibration
 of Xu et al. (2021). This calibration requires at least six segments,
 all segments must have \code{glabel}, and all six "pure" orientations
 must be present.
+
+When \code{method = "sphere"}, \eqn{K} and \eqn{b} are found by minimising
+\eqn{\sum_i (\|K^{-1}(m_i - b)\| - g)^2}.
+\code{gvec}/\code{glabel} are ignored. If \code{seg_list} is a list, only the segment
+means are used; if it is a matrix, every row is used.
+
+\strong{Rotational ambiguity of the sphere fit.} The sphere fit only constrains
+the norm of the corrected vectors, so when a full \eqn{K} is estimated
+(\code{diagonal_only = FALSE}), all rotations of it fit the data
+equally well (i.e. \eqn{K} and \eqn{KR} are equally valid solutions
+for any rotation \eqn{R}). While \eqn{S} and \eqn{b} are
+unaffected, and so are the angles between the sensing axes, the
+orientation of \eqn{M} relative to the device frame cannot be recovered. As a
+consequence, compared to a fit with known reference orientations
+(\code{method = "ls"} with \code{gvec}/\code{glabel}, or \code{method = "xu"}), the calibrated
+data will generally appear rotated, e.g. an axis expected to read 0 in a
+"pure" orientation will not. \code{symmetric_K = TRUE} resolves the ambiguity
+by selecting the unique symmetric \eqn{K} (i.e. the solution with no rotational
+component). This is a convention, not an estimate of the device's true \eqn{K},
+which is generally not symmetric. \code{symmetric_K = FALSE} fits a full \eqn{K}
+whose rotation is arbitrary and depends on the optimiser,
+starting values and tolerance.
+With \code{diagonal_only = TRUE} no ambiguity arises, at
+the cost of ignoring cross-axis terms. Sensor orientation should be handled
+by a separate frame-alignment step (see \code{\link[=rotation_to_align]{rotation_to_align()}} and
+\code{\link[=apply_rotation]{apply_rotation()}}).
 }
 \references{
 Xu, T., Xu, X., Xu, D., Zhao, H., 2021. A Novel Calibration

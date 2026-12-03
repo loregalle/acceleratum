@@ -289,28 +289,41 @@ seg_list <- process_annotations(acc, bench_annotations)
 ```
 
 ## Parameter estimation
+
 `cal_accel()` is the main function to estimate calibration parameters given
 a list of segments (such as the output of `process_annotations()`).
 ```{r}
-cal_param <- cal_accel(seg_list)
+# default method
+cal_param <- cal_accel(seg_list, method = "ls")
 ```
+
 ```{r}
 cal_param
 ```
 
-Optionally, if all 6 "pure" orientations for a triaxial
+This method effectively allows for the implementation of the calibration
+procedure outlined by
+[Ferraris et al. (1995)](https://sensors.myu-group.co.jp/article.php?ss=10210),
+including the possibility to correct for base tilt: for each face resting on
+the base, take four recordings, turning the device by 90° around the vertical
+axis between them, and assign them the same label.
+
+Alternatively, if all 6 "pure" orientations for a triaxial
 accelerometer have been taken (and labelled correctly in the segment list),
 `cal_accel()` allows for the simultaneous estimation of calibration
-parameter and the tilt of the bench platform
+parameter and the tilt of the base
 following the closed-form calibration method by
 [Xu et al. (2021)](https://doi.org/10.1109/TIM.2020.3026024).
 ```{r}
-cal_param <- cal_accel(seg_list, estimate_tilt = TRUE)
+cal_param <- cal_accel(seg_list, method = "xu")
 ```
 
 ```{r}
 cal_param
 ```
+
+Lastly, `cal_accel` allows for sphere-fit calibration by using the
+`method = "sphere"` argument.
 
 ## Apply calibration
 The raw data can then be calibrated by:
@@ -319,7 +332,7 @@ The raw data can then be calibrated by:
 acc_calib <- apply_cal(acc,
                        S = cal_param$S,
                        M = cal_param$M,
-                       b = cal_param$bias)
+                       b = cal_param$b)
 
 plot(acc_calib) # compare with previous
 ```
@@ -343,7 +356,7 @@ gc(verbose = FALSE)
 brst_ox_calib <- apply_cal(brst_ox,
                            S = cal_param$S,
                            M = cal_param$M,
-                           b = cal_param$bias)
+                           b = cal_param$b)
 plot(brst_ox_calib)
 ```
 
@@ -354,7 +367,7 @@ upside down (rotated 180 degrees around axis x) at deployment:
 brst_ox_calib_flipped <- apply_cal(brst_ox,
                                    S = cal_param$S,
                                    M = cal_param$M,
-                                   b = cal_param$bias,
+                                   b = cal_param$b,
                                    R = "x")
 plot(brst_ox_calib_flipped)
 ```
@@ -444,7 +457,7 @@ cal_param_unknown
 bench_cal_unknown <- apply_cal(bench,
                                S = cal_param_unknown$S,
                                M = cal_param_unknown$M,
-                               b = cal_param_unknown$bias)
+                               b = cal_param_unknown$b)
 ```
 
 
@@ -597,6 +610,11 @@ R
 ```
 
 # References
+
+Ferraris, F., Grimaldi, U., Parvis, M., 1995. Procedure for Effortless In-Field
+Calibration of Three-Axis Rate Gyros and Accelerometers.
+Sensors and Materials 7, 311–330.
+
 Xu, T., Xu, X., Xu, D., Zhao, H., 2021. A Novel Calibration
 Method Using Six Positions for MEMS Triaxial Accelerometer. IEEE
 Transactions on Instrumentation and Measurement 70, 1-11.

@@ -163,7 +163,71 @@ process_annotations <- function(acc, annotations, g = 1) {
   list(A = A, y = y)
 }
 
+#' Parameter map for the sphere fit
+#'
+#' Builds the parameterisation and returns thenumber of free parameters,
+#' their starting values, and an unpacking function that
+#' maps a parameter vector back to \code{K} and \code{b}.
+#'
+#' @param diagonal_only Logical. If true, estimates \eqn{S} only, else
+#'   \eqn{K = SM}. See details. Ignored if `method = "xu"`.
+#' @param estimate_bias Logical. Whether to estimate a bias
+#'   vector. Ignored if `method = "xu"`.
+#'
+#' @returns A list with \code{npar}, \code{par0}, \code{unpack(par)}.
+#' @noRd
+.sphere_parmap <- function(diagonal_only, symmetric_K, estimate_bias) {
 
+  if (diagonal_only) {
+    nk      <- 3L
+    k0      <- rep(1, 3)
+    build_K <- function(p) diag(p, 3L)
+  } else if (symmetric_K) {
+    nk      <- 6L
+    ut      <- upper.tri(diag(3), diag = TRUE)
+    k0      <- diag(3)[ut]
+    build_K <- function(p) {
+      K <- matrix(0, 3L, 3L)
+      K[ut] <- p
+      K[lower.tri(K)] <- t(K)[lower.tri(K)]
+      K
+    }
+  } else {
+    nk      <- 9L
+    k0      <- as.vector(diag(3))
+    build_K <- function(p) matrix(p, nrow = 3L, byrow = TRUE)
+  }
+
+  nb <- if (estimate_bias) 3L else 0L
+
+  unpack <- function(par) {
+    list(
+      K = build_K(par[seq_len(nk)]),
+      b = if (estimate_bias) par[nk + 1:3] else rep(0, 3)
+    )
+  }
+
+  list(npar = nk + nb, par0 = c(k0, rep(0, nb)), unpack = unpack)
+}
+
+#' Objective for the sphere fit (function factory)
+#'
+#' @param pm Output of \code{.sphere_parmap()}.
+#' @param dat n x 3 matrix of observations.
+#' @param g Target norm.
+#' @returns \code{function(par, ...)}: sum of squared norm residuals of
+#'   \eqn{K^{-1}(m - b)}; \code{Inf} if K is singular.
+#' @noRd
+.sphere_objective <- function(pm, dat, g) {
+  dat_t <- t(dat)
+  function(par, ...) {
+    kb <- pm$unpack(par)
+    tryCatch(
+      sum((sqrt(colSums(solve(kb$K, dat_t - kb$b)^2)) - g)^2),
+      error = function(e) Inf
+    )
+  }
+}
 
 #' Generic iterative affine calibration (diagonal or full misalignment)
 #'
@@ -198,6 +262,7 @@ process_annotations <- function(acc, annotations, g = 1) {
   fixed_gvec <- lapply(seg_list, function(s) s$gvec)  # NULL where unknown
 
   it_done <- 0L
+  converged <- FALSE
 
   rows <- vector("list", n)
   for (i in seq_len(n)) {
@@ -233,10 +298,12 @@ process_annotations <- function(acc, annotations, g = 1) {
 
     K <- K_new
     b <- b_new
-    if (dP < tol) break
+    if (dP < tol) { converged <- TRUE; break }
   }
 
-  message("  [LS] converged in ", it_done, " iterations")
+  status <- if (converged) "converged" else "max_iter reached"
+
+  if (verbose) message("  [LS] ", status, " after ", it_done, " iterations")
 
   S <- diag(apply(K, 1, function(.x) sqrt(sum(.x^2))))
   M <- solve(S) %*% K
@@ -245,9 +312,10 @@ process_annotations <- function(acc, annotations, g = 1) {
   list(
     S         = S,
     M         = M,
-    bias      = b,
+    b         = b,
     iters     = it_done,
-    deltaP    = dP,
+    converged = converged,
+    status    = status,
     beta_deg  = NA
   )
 }
@@ -302,6 +370,8 @@ process_annotations <- function(acc, annotations, g = 1) {
 
   X_prev  <- rep(0, 13)
   iters   <- 0L
+  converged <- FALSE
+  status    <- "max_iter reached"
 
   for (it in seq_len(max_iter)) {
     iters <- it
@@ -315,6 +385,7 @@ process_annotations <- function(acc, annotations, g = 1) {
     if (abs(denom_x) < 1e-15 || abs(denom_y) < 1e-15 || abs(denom_z) < 1e-15) {
       warning("Near-zero denominator at iteration ", it, ". Aborting.",
               call. = FALSE)
+      status <- "near-zero denominator"
       break
     }
 
@@ -355,12 +426,13 @@ process_annotations <- function(acc, annotations, g = 1) {
     if (verbose) {
       message(sprintf("  [Xu] iter %4d: deltaP = %.4e", it, e0))
     }
-    if (e0 < tol) break
+
+    if (e0 < tol) { converged <- TRUE; status <- "converged"; break }
 
     X_prev <- X_curr
   }
 
-  message("  [Xu] converged in ", iters, " iterations")
+  if (verbose) message("  [Xu] ", status, " after ", iters, " iterations")
 
   A_sb <- matrix(c(
     cos(t_xy) * cos(t_xz),  sin(t_xz), -cos(t_xz) * sin(t_xy),
@@ -377,13 +449,116 @@ process_annotations <- function(acc, annotations, g = 1) {
   list(
     S         = S,               # scaling factor matrix
     M         = M,               # misalignment matrix
-    bias      = bias,            # bias vector
+    b         = bias,            # bias vector
     iters     = iters,
-    deltaP    = if (length(e0) > 0) e0 else 0,
+    converged = converged,
+    status    = status,
     beta_deg  = unname(.deg(beta))
   )
 }
 
+#' Spherical calibration
+#'
+#' @param seg_list Either a list of segments (only \code{$mean} is used) or a
+#'   numeric matrix / data.frame with 3 columns (one row per sample).
+#' @param symmetric_K Constrain K to be symmetric (ignored if
+#'   \code{diagonal_only = TRUE}).
+#' @param optim_args Named list of arguments passed to \code{stats::optim()}.
+#'   Overrides the defaults; \code{control} is merged, not replaced.
+#' @inheritParams .cal_ls
+#' @returns A named list matching the output shape of the other branches.
+#' @noRd
+.cal_sphere <- function(seg_list, g, diagonal_only, estimate_bias,
+                        symmetric_K, max_iter, tol, verbose,
+                        optim_args = list()) {
+
+  if (is.matrix(seg_list) || is.data.frame(seg_list)) {
+    dat <- as.matrix(seg_list)
+  } else {
+    has_ref <- vapply(seg_list,
+                      function(s) !is.null(s$gvec) || !is.null(s$glabel),
+                      logical(1))
+    if (any(has_ref)) {
+      ids <- if (!is.null(names(seg_list))) names(seg_list)[has_ref] else which(has_ref)
+      message("Segment(s) ", paste(ids, collapse = ", "),
+              " have a defined `gvec`/`glabel`, which is ignored when ",
+              "method = \"sphere\".")
+    }
+    dat <- t(vapply(seg_list, function(s) s$mean, numeric(3)))
+  }
+
+  if (!is.numeric(dat) || ncol(dat) != 3L) {
+    stop("Sphere calibration needs a numeric input with 3 columns.",
+         call. = FALSE)
+  }
+
+  pm <- .sphere_parmap(diagonal_only, symmetric_K, estimate_bias)
+
+  if (nrow(dat) < pm$npar) {
+    stop("Insufficient observations for sphere calibration (need at least ",
+         pm$npar, ", got ", nrow(dat), ").", call. = FALSE)
+  }
+
+  args <- utils::modifyList(
+    list(par     = pm$par0,
+         fn      = .sphere_objective(pm, dat, g),
+         control = list(maxit = max_iter, reltol = tol)),
+    optim_args
+  )
+  fit <- do.call(stats::optim, args)
+
+  if (fit$convergence != 0L) {
+    warning("optim() did not converge (code ", fit$convergence, ")",
+            if (!is.null(fit$message)) paste0(": ", fit$message),
+            call. = FALSE)
+  }
+
+  kb <- pm$unpack(fit$par)
+  K  <- kb$K
+
+  # Sign flips are orthogonal transforms, hence equally good fits:
+  # map to the positive (definite) representative where it is unique.
+  if (diagonal_only) {
+    # diagonal is easy: absolute values
+    K <- abs(K)
+  } else if (symmetric_K) {
+    # symmetric K branch: map to the positive-definite (no-rotation) solution.
+    ed <- eigen(K, symmetric = TRUE)
+    K  <- ed$vectors %*% diag(abs(ed$values)) %*% t(ed$vectors)
+  } else if (det(K) < 0) {
+    # full K: flip one axis. The rotation of K is arbitrary anyway when
+    # symmetric_K = FALSE.
+    K <- K %*% diag(c(-1,))
+  }
+
+  S <- diag(sqrt(rowSums(K^2)))
+  M <- solve(S) %*% K
+
+  iters <- unname(fit$counts["function"])
+  if (verbose) {
+    message(sprintf("  [sphere] %d free parameters, final objective = %.4e",
+                    pm$npar, fit$value))
+
+    message("  [sphere] optim finished after ", iters, " function evaluations")
+  }
+
+  converged <- fit$convergence == 0L
+  status <- if (converged) "converged"
+  else if (fit$convergence == 1L) "max_iter reached"
+  else if (!is.null(fit$message)) fit$message
+  else paste("optim() code", fit$convergence)
+  if (!converged) warning("optim() did not converge: ", status, call. = FALSE)
+
+  list(
+    S         = S,
+    M         = M,
+    b         = kb$b,
+    iters     = iters,
+    converged = converged,
+    status    = status,
+    beta_deg  = NA
+  )
+}
 
 #' Calibration parameter estimation
 #'
@@ -391,26 +566,33 @@ process_annotations <- function(acc, annotations, g = 1) {
 #'
 #' @param seg_list A list as returned by `process_annotations()`: each
 #'   element a list with `$data`, `$mean`, optionally
-#'   `$glabel` and/or `$gvec`.
+#'   `$glabel` and/or `$gvec`. For `method = "sphere"` only, may also be a
+#'   numeric matrix (or data.frame) with 3 columns.
 #' @param g Gravitational acceleration magnitude.
+#' @param method One of `"ls"`, `"xu"`, or `"sphere"`. See details.
 #' @param diagonal_only Logical. If true, estimates \eqn{K = SM}, else
-#'   \eqn{S} only. See details.
-#'   Ignored if \code{estimate_tilt = TRUE}.
+#'   \eqn{S} only. See details. Ignored if `method = "xu"`.
 #' @param estimate_bias Logical. Whether to estimate a bias
-#'   vector. Ignored if `estimate_tilt = TRUE`.
-#' @param estimate_tilt Logical. If `TRUE`,
-#'   runs the Xu et al. (2021) six-position closed-form calibration.
+#'   vector. Ignored if `method = "xu"`.
+#' @param symmetric_K Logical. Only used when `method = "sphere"` and
+#'   `diagonal_only = FALSE`. If `TRUE`, constrains K to be
+#'   symmetric. See details.
+#' @param estimate_tilt Deprecated. Use `method` instead.
+#' @param optim_args Named list of arguments passed to `stats::optim()`.
+#'   Only used by `method = "sphere"`.
 #' @param max_iter Maximum number of iterations.
 #' @param tol Convergence tolerance.
-#' @param verbose If true, prints information for each iteration.
+#' @param verbose If TRUE, prints information for each iteration.
 #'
 #' @returns A named list with:
 #'   \itemize{
 #'     \item{S: the scaling factor diagonal matrix}
 #'     \item{M: the misalignment matrix}
-#'     \item{bias: the bias vector}
+#'     \item{b: the bias vector}
 #'     \item{iters: number of iterations}
-#'     \item{deltaP: final convergence metric}
+#'     \item{converged: boolean}
+#'     \item{status: convergence message}
+#'     \item{beta_deg: tilt of the platform (for `method = "xu"`)}
 #'   }
 #'
 #' @details
@@ -441,11 +623,37 @@ process_annotations <- function(acc, annotations, g = 1) {
 #' treated as a free unit vector and is
 #' estimated jointly with the calibration parameters via iterations.
 #'
-#' When `estimate_tilt = TRUE`, instead of using a least-square fit,
+#' When `method = "xu"`, instead of using a least-square fit,
 #' parameters will be estimated using the closed-form calibration
 #' of Xu et al. (2021). This calibration requires at least six segments,
 #' all segments must have `glabel`, and all six "pure" orientations
 #' must be present.
+#'
+#' When `method = "sphere"`, \eqn{K} and \eqn{b} are found by minimising
+#' \eqn{\sum_i (\|K^{-1}(m_i - b)\| - g)^2}.
+#' `gvec`/`glabel` are ignored. If `seg_list` is a list, only the segment
+#' means are used; if it is a matrix, every row is used.
+#'
+#' **Rotational ambiguity of the sphere fit.** The sphere fit only constrains
+#' the norm of the corrected vectors, so when a full \eqn{K} is estimated
+#' (`diagonal_only = FALSE`), all rotations of it fit the data
+#' equally well (i.e. \eqn{K} and \eqn{KR} are equally valid solutions
+#' for any rotation \eqn{R}). While \eqn{S} and \eqn{b} are
+#' unaffected, and so are the angles between the sensing axes, the
+#' orientation of \eqn{M} relative to the device frame cannot be recovered. As a
+#' consequence, compared to a fit with known reference orientations
+#' (`method = "ls"` with `gvec`/`glabel`, or `method = "xu"`), the calibrated
+#' data will generally appear rotated, e.g. an axis expected to read 0 in a
+#' "pure" orientation will not. `symmetric_K = TRUE` resolves the ambiguity
+#' by selecting the unique symmetric \eqn{K} (i.e. the solution with no rotational
+#' component). This is a convention, not an estimate of the device's true \eqn{K},
+#' which is generally not symmetric. `symmetric_K = FALSE` fits a full \eqn{K}
+#' whose rotation is arbitrary and depends on the optimiser,
+#' starting values and tolerance.
+#' With `diagonal_only = TRUE` no ambiguity arises, at
+#' the cost of ignoring cross-axis terms. Sensor orientation should be handled
+#' by a separate frame-alignment step (see [rotation_to_align()] and
+#' [apply_rotation()]).
 #'
 #' @references Xu, T., Xu, X., Xu, D., Zhao, H., 2021. A Novel Calibration
 #' Method Using Six Positions for MEMS Triaxial Accelerometer. IEEE
@@ -455,17 +663,42 @@ process_annotations <- function(acc, annotations, g = 1) {
 #' @export
 cal_accel <- function(seg_list,
                       g = 1,
+                      method = c("ls", "xu", "sphere"),
                       diagonal_only = FALSE,
                       estimate_bias = TRUE,
+                      symmetric_K = TRUE,
                       estimate_tilt = FALSE,
+                      optim_args = list(),
                       max_iter = 500L,
                       tol = 1e-8,
-                      verbose = TRUE) {
+                      verbose = FALSE) {
+
+  method <- match.arg(method)
 
   if (estimate_tilt) {
+    warning("`estimate_tilt` is deprecated; use method = \"xu\".",
+            call. = FALSE)
+    method <- "xu"
+  }
+
+  if (!is.list(optim_args) || is.data.frame(optim_args)) {
+    stop("`optim_args` must be a named list.", call. = FALSE)
+  }
+  if (length(optim_args) > 0L && method != "sphere") {
+    warning("`optim_args` is only used when method = \"sphere\".",
+            call. = FALSE)
+  }
+
+  if ((is.matrix(seg_list) || is.data.frame(seg_list)) && method != "sphere") {
+    stop("A matrix input is only supported with method = \"sphere\". ",
+         "Use a list of segments for method = \"", method, "\".",
+         call. = FALSE)
+  }
+
+  if (method == "xu") {
     if (diagonal_only || !estimate_bias) {
       warning(
-        "estimate_tilt = TRUE runs the Xu six-position calibration, ",
+        "method = \"xu\" runs the Xu six-position calibration, ",
         "which always estimates scale, full misalignment, bias, and tilt ",
         "jointly. `diagonal_only` and `estimate_bias` are ignored.",
         call. = FALSE
@@ -473,6 +706,18 @@ cal_accel <- function(seg_list,
     }
     return(.cal_xu(seg_list, g = g, max_iter = max_iter,
                    tol = tol, verbose = verbose))
+  }
+
+  if (method == "sphere") {
+    return(.cal_sphere(seg_list,
+                       g             = g,
+                       diagonal_only = diagonal_only,
+                       estimate_bias = estimate_bias,
+                       symmetric_K   = symmetric_K,
+                       max_iter      = max_iter,
+                       tol           = tol,
+                       verbose       = verbose,
+                       optim_args    = optim_args))
   }
 
   .cal_ls(seg_list,
