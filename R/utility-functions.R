@@ -399,6 +399,16 @@
   raw_w <- state$buf_raw[idx, , drop = FALSE]
   row_w <- state$buf_row[idx]
 
+  # skip windows containing missing or non-finite samples
+  if (!all(is.finite(raw_w))) {
+    # if first occurrence, send warning
+    if (is.null(state$warning_na)) {
+      warning("Windows with missing values detected.")
+    }
+    state$warning_na <- TRUE
+    return(invisible(NULL))
+  }
+
   mean_vec <- colMeans(raw_w)
   dyn        <- sweep(raw_w, 2, mean_vec, "-")
   vedba_mean <- mean(sqrt(rowSums(dyn^2))) # VeDBA: L2 norm per sample
@@ -525,16 +535,23 @@
   }
 
   ts_samples <- P$ts + (seq_len(n_P) - 1L) / sr_P
+  min_span   <- state$window_sec - 1.5 / state$nominal_sr
+
   for (j in seq_len(n_P)) {
     .buf_append_and_evict(state, ts_samples[j], P$mat[j, ], P$row_id)
 
     n_buf <- state$buf_end - state$buf_start + 1L
+    ts_now <- state$buf_ts[state$buf_end]
+
     if (
       n_buf >= state$min_samples_per_window &&
-      (state$buf_ts[state$buf_end] - state$buf_ts[state$buf_start]) >= state$window_sec
+      (ts_now - state$buf_ts[state$buf_start]) >= min_span &&
+      (ts_now - state$last_eval_ts) >= state$step_sec
     ) {
+      state$last_eval_ts <- ts_now
       .evaluate_and_admit_window(state)
     }
   }
+
   invisible(NULL)
 }

@@ -16,6 +16,7 @@ mine_reservoir(
   var_thresh = 2e-04,
   mag_thresh = 0.8,
   min_samples_per_window = 3,
+  step_sec = 1,
   reservoir_size = 4000,
   write_to_file = FALSE,
   slot_size = NULL,
@@ -50,6 +51,8 @@ mean per-axis variance, minimum window mean-vector magnitude).}
 
 \item{min_samples_per_window}{Minimum samples required before a window
 is evaluated.}
+
+\item{step_sec}{Minimum number of seconds between windows.}
 
 \item{reservoir_size}{Maximum number of windows retained.}
 

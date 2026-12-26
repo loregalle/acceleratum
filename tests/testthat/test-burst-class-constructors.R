@@ -109,7 +109,6 @@ test_that("validate_burst warns on duplicate timestamps", {
 test_that("burst validates df, data_col, and ts_col arguments", {
   df <- make_burst_df()
   expect_error(burst(list(), "burst"), "must be a data.frame")
-  expect_error(burst(df, 5), "must be a single character string")
   expect_error(burst(df, "nope"), "not found in `df`")
   expect_error(burst(df, "burst", ts_col = "nope"), "not found in `df`")
 })

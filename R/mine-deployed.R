@@ -22,6 +22,7 @@
 #'   mean per-axis variance, minimum window mean-vector magnitude).
 #' @param min_samples_per_window Minimum samples required before a window
 #'   is evaluated.
+#' @param step_sec Minimum number of seconds between windows.
 #' @param reservoir_size Maximum number of windows retained.
 #' @param write_to_file If TRUE, writes the reservoir to an external
 #' scratch file.
@@ -50,6 +51,7 @@ mine_reservoir <- function(object,
                            var_thresh = 2e-4,
                            mag_thresh = 0.8,
                            min_samples_per_window = 3,
+                           step_sec = 1,
                            reservoir_size = 4000,
                            write_to_file = FALSE,
                            slot_size = NULL,
@@ -61,7 +63,7 @@ mine_reservoir <- function(object,
                            sep = " ",
                            tz = "UTC") {
 
-  if(!is.logical(write_to_file) && length(write_to_file) != 1) {
+  if(!is.logical(write_to_file) || length(write_to_file) != 1) {
     stop("`write_to_file` must be a logical vector of length 1.")
   }
 
@@ -154,6 +156,9 @@ mine_reservoir <- function(object,
   state$reservoir_raw     <- NULL   # only used when write_to_file = FALSE
   state$n_axes            <- n_axes
   state$bootstrap_needed  <- is.null(sr) # should nominal_sr be estimated
+
+  state$step_sec     <- step_sec
+  state$last_eval_ts <- -Inf
 
   finalize_setup <- function() {
     if (state$write_to_file) {
@@ -264,7 +269,7 @@ mine_reservoir <- function(object,
 
   if (inherits(object, "aclrtm_burst")) {
     process_chunk(object)
-  } else if (is.character(object) && length(object == 1)) {
+  } else if (is.character(object) && length(object) == 1) {
 
     col_types <- do.call(
       readr::cols_only,
@@ -294,7 +299,7 @@ mine_reservoir <- function(object,
   }
 
   if (state$reservoir_filled == 0L) {
-    if (state$write_to_file &&  file.exists(state$scratch_path)) {
+    if (state$write_to_file && file.exists(state$scratch_path)) {
       file.remove(state$scratch_path)
     }
     stop("No stationary windows found with the current thresholds. ",
